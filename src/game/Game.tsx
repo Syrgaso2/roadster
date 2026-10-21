@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { createAudio } from "./audio";
 import { MISSIONS, QUOTES, TRIMS, type MissionId, type TrimId } from "./content";
 import { createPilot } from "./fsd";
-import { GRAVITY } from "./math";
 import {
   bindInput,
   connectedPadName,
@@ -15,7 +14,6 @@ import {
 } from "./input";
 import { createScene, type Scene } from "./scene";
 import { createSim, stepSim, type Result, type Sim } from "./sim";
-import { courseBend, suctionHere } from "./world";
 
 const SAVE_KEY = "roadster-mcgregor-v1";
 
@@ -74,25 +72,6 @@ export function Game() {
   const [padName, setPadName] = useState("");
   const [bests, setBests] = useState(loadBests);
   const [quote] = useState(() => Math.floor(Math.random() * QUOTES.length));
-  const bars = useRef<Record<string, { fill: HTMLSpanElement | null; val: HTMLSpanElement | null }>>({});
-  const binds = useRef<Record<string, { fill: (el: HTMLSpanElement | null) => void; val: (el: HTMLSpanElement | null) => void }>>({});
-  function bindBar(name: string) {
-    let bind = binds.current[name];
-    if (!bind) {
-      const slot = { fill: null as HTMLSpanElement | null, val: null as HTMLSpanElement | null };
-      bars.current[name] = slot;
-      bind = {
-        fill: (el) => {
-          slot.fill = el;
-        },
-        val: (el) => {
-          slot.val = el;
-        },
-      };
-      binds.current[name] = bind;
-    }
-    return bind;
-  }
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -160,41 +139,8 @@ export function Game() {
         }
       }
       const on = fsdOnRef.current && phaseRef.current !== "menu";
-      const specNow = TRIMS[sim.trim];
-      const j = sim.jet;
-      const sealed = sim.suction && (sim.grounded || sim.latched);
-      let loadG = sim.gLong;
-      let limit = specNow.top;
-      if (sim.mission === "wheels") {
-        const bend = courseBend(sim.along);
-        loadG = (sim.speed * sim.speed * bend.kUp + GRAVITY * bend.uy) / GRAVITY;
-        const stickG = j.fl + j.fr + j.rl + j.rr > 0.5 ? 3.2 : 0;
-        limit = Math.min(specNow.top, suctionHere(sim.along, (sealed ? specNow.hold : 0) + stickG, GRAVITY).max);
-      }
-      const need = Math.max(0, -loadG);
-      const vacG = sealed ? Math.min(specNow.hold, need) : 0;
-      const plan = on ? pilotRef.current.last.plan : 0;
-      const mphNow = Math.abs(sim.speed) * 2.23694;
-      const spdText = plan > 1 ? `${mphNow.toFixed(0)}/${(plan * 2.23694).toFixed(0)}` : mphNow.toFixed(0);
       if (fsdRef.current) fsdRef.current.textContent = on ? pilotRef.current.label : "Manual";
       if (whyRef.current) whyRef.current.textContent = on ? pilotRef.current.last.why : "You have the wheel.";
-      const setBar = (name: string, pct: number, text: string) => {
-        const bar = bars.current[name];
-        if (!bar) return;
-        if (bar.fill) bar.fill.style.transform = `scaleX(${Math.max(0, Math.min(1, pct))})`;
-        if (bar.val) bar.val.textContent = text;
-      };
-      setBar("REAR", j.rear, `${Math.round(j.rear * 100)}`);
-      setBar("FL", j.fl, `${Math.round(j.fl * 100)}`);
-      setBar("FR", j.fr, `${Math.round(j.fr * 100)}`);
-      setBar("RL", j.rl, `${Math.round(j.rl * 100)}`);
-      setBar("RR", j.rr, `${Math.round(j.rr * 100)}`);
-      setBar("YAW L", j.yawL, `${Math.round(j.yawL * 100)}`);
-      setBar("YAW R", j.yawR, `${Math.round(j.yawR * 100)}`);
-      setBar("VAC", specNow.hold > 0 ? vacG / specNow.hold : 0, sealed ? vacG.toFixed(1) : "0.0");
-      setBar("LOAD", Math.abs(loadG) / 12, loadG.toFixed(1));
-      setBar("AIR", sim.air, `${Math.round(sim.air * 100)}`);
-      setBar("SPD", limit > 1 ? Math.abs(sim.speed) / limit : 0, spdText);
       if (horizonRef.current) {
         horizonRef.current.style.transform = `rotate(${(-sim.roll * 180) / Math.PI}deg)`;
       }
@@ -286,12 +232,14 @@ export function Game() {
         fresh(fsdOnRef.current);
       }
       const live = simRef.current;
+      const running = phaseRef.current === "play";
       if (phaseRef.current !== "menu") {
-        scene.update(live, dt, phaseRef.current);
-        audio.update(live.speed, gas, live.boosting, live.lifting, live.suction);
+        scene.update(live, running ? dt : 0, phaseRef.current);
+        audio.update(live.speed, gas, live.boosting, live.lifting, live.suction, running);
         paintHud(live);
       } else {
         scene.update(live, dt, "menu");
+        audio.update(0, 0, false, false, false, false);
       }
       requestAnimationFrame(frame);
     };
@@ -364,6 +312,12 @@ export function Game() {
                 <span ref={flipRef} className="font-display text-sm text-fg" />
               </div>
               <p ref={vecRef} className="mt-1 font-display text-xs tracking-widest text-primary" />
+              <p ref={fsdRef} className="mt-2 font-display text-xs tracking-wide text-fg">
+                Manual
+              </p>
+              <p ref={whyRef} className="mt-0.5 max-w-[12rem] text-xs leading-snug text-muted">
+                You have the wheel.
+              </p>
               {padName ? <p className="mt-1 text-[10px] tracking-widest text-muted">{padName}</p> : null}
               <div className="mt-2 flex items-center gap-3">
                 <button type="button" className="flex items-center gap-2" onClick={() => pulseSuction()}>
@@ -418,30 +372,13 @@ export function Game() {
             </div>
           </div>
 
-          <div className="pointer-events-none absolute inset-x-2 top-32 rounded-md bg-bg/85 px-2 py-1 backdrop-blur-sm pointer-fine:inset-x-auto pointer-fine:left-4 pointer-fine:top-32 pointer-fine:w-60">
-            <p ref={fsdRef} className="font-display text-[10px] leading-none tracking-wide text-fg">
-              Manual
-            </p>
-            <p ref={whyRef} className="mt-0.5 line-clamp-2 text-[10px] leading-tight text-muted">
-              You have the wheel.
-            </p>
-            <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-px">
-              {THRUSTERS.map((name) => (
-                <Meter key={name} name={name} bind={bindBar(name)} />
-              ))}
-              {METERS.map((name) => (
-                <Meter key={name} name={name} bind={bindBar(name)} />
-              ))}
-            </div>
-          </div>
-
-          <div className="flex items-end justify-between gap-3">
-            <div ref={horizonRef} className="relative h-14 w-14 overflow-hidden rounded-full border border-border bg-surface">
+          <div className="pointer-events-none flex items-end justify-between gap-3">
+            <div ref={horizonRef} className="pointer-events-none relative h-14 w-14 overflow-hidden rounded-full border border-border bg-surface">
               <div className="absolute inset-x-0 top-1/2 h-1/2 bg-bg" />
               <div className="absolute inset-x-2 top-1/2 h-px bg-fg" />
               <div className="absolute top-1/2 left-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary" />
             </div>
-            <p ref={objRef} className="mb-36 max-w-sm rounded-md bg-bg/75 px-3 py-2 text-sm text-fg pointer-fine:mb-0">
+            <p ref={objRef} className="pointer-events-none mb-36 max-w-[12rem] rounded-md bg-bg/75 px-3 py-2 text-sm text-fg pointer-fine:mb-0 pointer-fine:max-w-sm">
               {MISSIONS.find((m) => m.id === mission)?.hint}
             </p>
           </div>
@@ -449,7 +386,7 @@ export function Game() {
       )}
 
       {phase !== "menu" && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between p-4 pb-6 pointer-fine:hidden">
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between p-4 pb-6 pointer-fine:hidden">
           <div className="flex items-end gap-2">
             <Joystick
               onChange={(x, y) => {
@@ -565,7 +502,7 @@ export function Game() {
               {padName ? `${padName} · ` : "PS · XBOX · "}
               STICKS · R2 L2 · △ FSD · OPTIONS
             </p>
-            <p className="text-xs text-muted">1,341 hp · 310 mi · 250 mph · 1,700 kg · RWD</p>
+            <p className="text-xs text-muted">1,341 hp · 310 mi · 420 km/h · 1,700 kg · RWD</p>
           </div>
         </div>
       )}
@@ -615,33 +552,6 @@ export function Game() {
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-const THRUSTERS = ["REAR", "FL", "FR", "RL", "RR", "YAW L", "YAW R"] as const;
-const METERS = ["VAC", "LOAD", "AIR", "SPD"] as const;
-
-function Meter({
-  name,
-  bind,
-}: {
-  name: string;
-  bind: { fill: (el: HTMLSpanElement | null) => void; val: (el: HTMLSpanElement | null) => void };
-}) {
-  return (
-    <div className="grid min-w-0 grid-cols-[2.15rem_1fr_2.35rem] items-center gap-x-1">
-      <span className="truncate text-[9px] leading-none text-muted">{name}</span>
-      <span className="h-0.5 overflow-hidden rounded-full bg-surface">
-        <span
-          ref={bind.fill}
-          className="block h-full origin-left bg-primary"
-          style={{ transform: "scaleX(0)" }}
-        />
-      </span>
-      <span ref={bind.val} className="truncate text-right font-mono text-[9px] leading-none tabular-nums whitespace-nowrap text-fg">
-        0
-      </span>
     </div>
   );
 }

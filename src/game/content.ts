@@ -20,6 +20,7 @@ export type TrimSpec = {
 
 /** Four rear nozzles, the figure Tesla quoted at McGregor: over 80 kN. */
 export const REAR_THRUST = 80_000 / 1700;
+export const TOP_SPEED = 420 / 3.6;
 
 export const TRIMS: Record<TrimId, TrimSpec> = {
   performance: {
@@ -34,7 +35,7 @@ export const TRIMS: Record<TrimId, TrimSpec> = {
     lift: 0,
     roll: 0,
     hold: 4,
-    top: 111.8,
+    top: TOP_SPEED,
     target: 1.6,
     note: "Deposit $50,000",
   },
@@ -50,7 +51,7 @@ export const TRIMS: Record<TrimId, TrimSpec> = {
     lift: 0,
     roll: 2.6,
     hold: 11,
-    top: 111.8,
+    top: TOP_SPEED,
     target: 0.9,
     note: "Deposit $250,000",
   },
@@ -66,7 +67,7 @@ export const TRIMS: Record<TrimId, TrimSpec> = {
     lift: 20,
     roll: 9,
     hold: 16,
-    top: 111.8,
+    top: TOP_SPEED,
     target: 0.59,
     note: "Invite only",
   },

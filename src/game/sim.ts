@@ -1,6 +1,6 @@
 import { MISSIONS, TRIMS, type MissionId, type TrimId } from "./content";
 import { basis, clamp, GRAVITY, MPH60, RIDE, wrapPi } from "./math";
-import { barrierHit, CORK, corkPose, COURSE, courseBend, courseCar, courseLength, LINE_CLEAR, LINE_S, suctionEnvelope, suctionHere, surfaceAt, TRACK_DECK, vehicleHit } from "./world";
+import { barrierHit, CORK, corkPose, COURSE, courseBend, courseCar, courseLength, LINE_CLEAR, LINE_S, ribbonTouch, suctionEnvelope, suctionHere, surfaceAt, TRACK_DECK, vehicleHit } from "./world";
 
 export type Result = {
   ok: boolean;
@@ -27,6 +27,10 @@ export type Sim = {
   /** Stuck to the orange loop or corkscrew, not the McGregor arch. */
   toy: boolean;
   rail: "loop" | "screw" | "none";
+  /** Free flight has caught the Möbius ribbon and should drive it. */
+  onRibbon: boolean;
+  /** Ignore the strip briefly after jumping off, so suction-off does not stick again. */
+  ribbonCool: number;
   /** Distance along the coaster rail, meters. */
   along: number;
   /** Meters right of the ribbon center. */
@@ -105,6 +109,8 @@ export function createSim(trim: TrimId, mission: MissionId): Sim {
     toy: false,
     rail: "none",
     along: 0,
+    onRibbon: false,
+    ribbonCool: 0,
     offset: 0,
     nose: 0,
     suction: true,
@@ -184,6 +190,10 @@ function stepCoaster(
   const prevSpeed = sim.speed;
   const here = courseCar(sim.along);
   const road = basis(here.yaw, here.pitch, here.roll);
+  if (sim.mission === "free" && !sim.suction) {
+    releaseRibbon(sim, road);
+    return;
+  }
   let a = throttle > 0 ? throttle * spec.drive * 0.62 : throttle * spec.brake;
   sim.boosting = false;
   if (boost && spec.boost > 0 && sim.air > 0 && throttle > 0) {
@@ -269,7 +279,7 @@ function stepCoaster(
   else if (p.y > TRACK_DECK + 4) sim.objective = "Over the hill.";
   else if (!sim.timing) sim.objective = "To the line.";
   else sim.objective = "Lap running.";
-  if (!crossed || sim.result) return;
+  if (!crossed || sim.result || sim.mission !== "wheels") return;
   if (!sim.timing) {
     sim.timing = true;
     sim.timer = 0;
@@ -315,6 +325,28 @@ function crash(sim: Sim, detail: string) {
   finish(sim, { ok: false, title: "Crash", detail }, "crash");
 }
 
+function releaseRibbon(sim: Sim, road: ReturnType<typeof basis>) {
+  const pop = 7;
+  const c = Math.cos(sim.nose);
+  const s = Math.sin(sim.nose);
+  const fx = road.fx * c - road.rx * s;
+  const fy = road.fy * c - road.ry * s;
+  const fz = road.fz * c - road.rz * s;
+  sim.x += road.ux * 1.5;
+  sim.y += road.uy * 1.5;
+  sim.z += road.uz * 1.5;
+  sim.vx = fx * sim.speed + road.ux * pop;
+  sim.vy = fy * sim.speed + road.uy * pop;
+  sim.vz = fz * sim.speed + road.uz * pop;
+  sim.onRibbon = false;
+  sim.grounded = false;
+  sim.latched = false;
+  sim.toy = false;
+  sim.rail = "none";
+  sim.ribbonCool = 0.7;
+  sim.objective = "Off the strip. Hover clear.";
+}
+
 function launch(sim: Sim) {
   const p = sim.pitch;
   const sp = sim.speed;
@@ -346,6 +378,7 @@ export function stepSim(
   if (sim.result) return;
   sim.sfx = null;
   sim.clock += dt;
+  if (sim.ribbonCool > 0) sim.ribbonCool = Math.max(0, sim.ribbonCool - dt);
   if (sim.mission === "wheels" && sim.timing && sim.finishedTime === null) sim.timer += dt;
   sim.shake *= Math.exp(-2.6 * dt);
   sim.vecPitch = vecPitch;
@@ -353,7 +386,7 @@ export function stepSim(
   sim.vecRoll = 0;
   clearJet(sim);
   const spec = TRIMS[sim.trim];
-  if (sim.mission === "wheels") {
+  if (sim.mission === "wheels" || (sim.mission === "free" && sim.onRibbon)) {
     stepCoaster(sim, throttle, steer, boost, spec, dt, guided, vecYaw, lift);
     return;
   }
@@ -487,8 +520,7 @@ function leaveLoop(sim: Sim) {
       "success",
     );
   } else if (sim.mission === "free") {
-    sim.sfx = "success";
-    sim.objective = "Arch done.";
+    finish(sim, { ok: true, title: "Full pad.", detail: "60. The line. The arch." }, "success");
   }
 }
 
@@ -784,16 +816,25 @@ function stepAir(
     sim.pitch += (0 - sim.pitch) * Math.min(1, dt * level);
   }
 
+  const ox = sim.x;
+  const oy = sim.y;
+  const oz = sim.z;
   sim.x += sim.vx * dt;
   sim.y += sim.vy * dt;
   sim.z += sim.vz * dt;
+
+  if (sim.mission === "free" && catchRibbon(sim, ox, oy, oz)) return;
 
   const b2 = basis(sim.yaw, sim.pitch, sim.roll);
   const fwdSp = sim.vx * b2.fx + sim.vy * b2.fy + sim.vz * b2.fz;
   sim.speed = fwdSp;
   sim.gLong = ((sim.jet.rear > 0 ? spec.boost : 0) + cornerAccel(sim, spec)) / 9.81;
 
-  if (sim.y < -4 || Math.abs(sim.x) > 80 || sim.z > 150 || sim.z < -540) {
+  const wide = sim.ribbonCool > 0 || sim.y > TRACK_DECK - 1;
+  const xLim = wide ? 420 : 80;
+  const zHi = wide ? 280 : 150;
+  const zLo = wide ? -900 : -540;
+  if (sim.y < -4 || Math.abs(sim.x) > xLim || sim.z > zHi || sim.z < zLo) {
     crash(sim, "Left the pad.");
     return;
   }
@@ -814,6 +855,39 @@ function stepAir(
   if (barrierHit(sim.x, bodyY, sim.z)) {
     crash(sim, "Barrier.");
   }
+}
+
+function catchRibbon(sim: Sim, px: number, py: number, pz: number) {
+  if (sim.ribbonCool > 0 || !sim.suction) return false;
+  const hit = ribbonTouch(sim.x, sim.y, sim.z, px, py, pz);
+  if (!hit) return false;
+  const road = basis(hit.yaw, hit.pitch, hit.roll);
+  const body = basis(sim.yaw, sim.pitch, sim.roll);
+  const fwd = body.fx * road.fx + body.fy * road.fy + body.fz * road.fz;
+  const side = body.fx * road.rx + body.fy * road.ry + body.fz * road.rz;
+  sim.along = hit.s;
+  sim.offset = hit.lateral;
+  sim.nose = Math.atan2(-side, fwd);
+  sim.speed = sim.vx * road.fx + sim.vy * road.fy + sim.vz * road.fz;
+  sim.onRibbon = true;
+  sim.grounded = true;
+  sim.latched = false;
+  const p = courseCar(sim.along);
+  const frame = basis(p.yaw, p.pitch, p.roll);
+  sim.x = p.x + frame.rx * sim.offset;
+  sim.y = p.y + frame.ry * sim.offset;
+  sim.z = p.z + frame.rz * sim.offset;
+  const pose = poseOnRibbon(p.yaw, p.pitch, p.roll, sim.nose, sim.yaw);
+  sim.yaw = pose.yaw;
+  sim.pitch = pose.pitch;
+  sim.roll = pose.roll;
+  sim.vx = sim.vy = sim.vz = 0;
+  sim.rollRate = 0;
+  sim.pitchRate = 0;
+  sim.yawRate = 0;
+  sim.sfx = "land";
+  sim.objective = "On the strip.";
+  return true;
 }
 
 function land(sim: Sim, floor: number, pitch: number) {
@@ -895,8 +969,7 @@ function land(sim: Sim, floor: number, pitch: number) {
         "success",
       );
     } else {
-      sim.sfx = "success";
-      sim.objective = "Landed.";
+      finish(sim, { ok: true, title: "Full pad.", detail: "Off the lip. Upright. Down." }, "success");
     }
   }
 }

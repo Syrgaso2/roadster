@@ -1,7 +1,10 @@
 import * as THREE from "three";
+import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { Sim } from "./sim";
 import { BARRIER, CORK, COURSE, LINEUP, corkFrame, courseLine, courseRibbons, type RailPoint } from "./world";
 import { RIDE, basis, meshX } from "./math";
+import { previewPathPrefix } from "../lib/preview-path-prefix";
 
 const GLASS = 0x1a140c;
 const STEEL = 0xb7bec8;
@@ -248,8 +251,11 @@ export function createScene(canvas: HTMLCanvasElement): Scene {
 		m.makeBasis(xAxis, yAxis, zAxis);
 		car.group.position.set(sim.x, sim.y, sim.z);
 		car.group.quaternion.setFromRotationMatrix(m);
-		const spin = sim.speed / .36;
-		for (const w of car.wheels) w.rotation.x += spin * dt;
+		const frozen = phase === "paused" || phase === "result";
+		if (!frozen) {
+			const spin = sim.speed / .36;
+			for (const w of car.wheels) w.rotation.x += spin * dt;
+		}
 		const glow = .12 + sim.jet.rear * 2.5;
 		for (const n of car.nozzles) (n.material as THREE.MeshStandardMaterial).emissiveIntensity = glow;
 		const jets = [
@@ -307,18 +313,20 @@ export function createScene(canvas: HTMLCanvasElement): Scene {
 			suckPool.scale.set(span, span, 1);
 			suckPool.material.opacity = .16 + .1 * pulse;
 		}
-		if (sim.jet.rear > .2 || sim.jet.fl + sim.jet.fr + sim.jet.rl + sim.jet.rr + sim.jet.yawL + sim.jet.yawR > .2) spawnPlume(particles, sim, b);
-		if (sucking) spawnSuck(particles, sim, b);
-		if (sim.sfx === "land") burstVapor(particles, sim);
-		stepParticles(particles, dt);
-		if (phase === "menu") {
+		if (!frozen && (sim.jet.rear > .2 || sim.jet.fl + sim.jet.fr + sim.jet.rl + sim.jet.rr + sim.jet.yawL + sim.jet.yawR > .2)) spawnPlume(particles, sim, b);
+		if (!frozen && sucking) spawnSuck(particles, sim, b);
+		if (!frozen && sim.sfx === "land") burstVapor(particles, sim);
+		if (!frozen) stepParticles(particles, dt);
+		if (frozen) {
+			camera.lookAt(look);
+		} else if (phase === "menu") {
 			orbit += dt * .18;
 			desired.set(sim.x + Math.sin(orbit) * 9.2, sim.y + 2.4, sim.z + Math.cos(orbit) * 9.2);
 			camera.position.lerp(desired, 1 - Math.exp(-2.5 * dt));
 			look.set(sim.x, sim.y + .4, sim.z);
 			camera.lookAt(look);
 			camera.fov = 52;
-		} else if (sim.mission === "wheels") {
+		} else if (sim.mission === "wheels" || sim.onRibbon) {
 			const dist = sim.latched ? 13 : 8.2;
 			const lift = sim.latched ? 3.4 : 2.15;
 			desired.set(sim.x - b.fx * dist + b.ux * lift, sim.y - b.fy * dist + b.uy * lift, sim.z - b.fz * dist + b.uz * lift);
@@ -697,7 +705,47 @@ function buildCar() {
     seats.push(s);
   }
 
+  const keep = new Set<THREE.Object3D>([ring, cone]);
+  for (const child of [...group.children]) {
+    if (!keep.has(child)) group.remove(child);
+  }
+  attachRoadster(group);
+
   return { group, wheels, nozzles, corners, yaws, rearBits, rocketJets, seats, suctionMat, cone, wing };
+}
+
+function publicUrl(path: string) {
+  if (typeof window === "undefined") return path;
+  const prefix = previewPathPrefix(window.location.hostname, window.location.pathname) ?? "";
+  return `${prefix}${path}`;
+}
+
+function attachRoadster(group: THREE.Group) {
+  const draco = new DRACOLoader();
+  draco.setDecoderPath(publicUrl("/draco/"));
+  const loader = new GLTFLoader();
+  loader.setDRACOLoader(draco);
+  loader.load(publicUrl("/models/roadster.glb"), (gltf) => {
+    const wrap = new THREE.Group();
+    wrap.rotation.y = Math.PI / 2;
+    wrap.add(gltf.scene);
+    wrap.updateMatrixWorld(true);
+    const size = new THREE.Box3().setFromObject(wrap).getSize(new THREE.Vector3());
+    wrap.scale.setScalar(4.25 / Math.max(size.z, 0.001));
+    wrap.updateMatrixWorld(true);
+    const fitted = new THREE.Box3().setFromObject(wrap);
+    const center = fitted.getCenter(new THREE.Vector3());
+    wrap.position.set(-center.x, -0.52 - fitted.min.y, -center.z);
+    wrap.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh) {
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+      }
+    });
+    group.add(wrap);
+    draco.dispose();
+  });
 }
 
 function addGantry(scene: THREE.Scene) {
@@ -849,10 +897,14 @@ function addHotWheels(scene: THREE.Scene) {
 	const runs = courseRibbons();
 	const all = runs.flat();
 	for (const pts of runs) {
-		scene.add(trackRibbon(pts, 0, 0, 0, orange));
-		scene.add(trackRibbon(pts, 0.12, 0.04, 0, yellow));
+		scene.add(trackRibbon(pts, 0, 0.02, 0, orange));
+		scene.add(trackRibbon(pts, 0, -0.08, 0, orange));
+		scene.add(trackRibbon(pts, 0.12, 0.055, 0, yellow));
+		scene.add(trackRibbon(pts, 0.12, -0.115, 0, yellow));
 		scene.add(trackRibbon(pts, 0.1, 0.28, 1, blue));
 		scene.add(trackRibbon(pts, 0.1, 0.28, -1, blue));
+		scene.add(trackRibbon(pts, 0.08, -0.16, 1, blue));
+		scene.add(trackRibbon(pts, 0.08, -0.16, -1, blue));
 		for (let i = 10; i < pts.length; i += 16) addTrestle(scene, all, pts[i], steel);
 	}
 	const mark = courseLine();
