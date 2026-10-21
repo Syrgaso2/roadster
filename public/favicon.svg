@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Roadster">
+  <rect width="32" height="32" rx="6" fill="#07080c"/>
+  <path fill="#f3efe6" d="M3 21 10.5 12.5h7.2L22 17.2 29 21v3.2H3z"/>
+  <path fill="#e10600" d="M20.5 15.2 29 21.2v3H22.2z"/>
+</svg>
