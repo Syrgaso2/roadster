@@ -1,7 +1,7 @@
 export type AudioBus = {
   unlock: () => void;
   setMuted: (m: boolean) => void;
-  update: (speed: number, throttle: number, boosting: boolean, lifting: boolean, suction?: boolean) => void;
+  update: (speed: number, throttle: number, boosting: boolean, lifting: boolean, suction?: boolean, running?: boolean) => void;
   play: (kind: "land" | "crash" | "success" | "fail") => void;
   suction: (on: boolean) => void;
 };
@@ -119,8 +119,15 @@ export function createAudio(): AudioBus {
       muted = m;
       if (master && ctx) master.gain.setTargetAtTime(m ? 0 : 0.7, ctx.currentTime, 0.03);
     },
-    update(speed, throttle, boosting, lifting, suction) {
-      if (!ctx || !motor || !motorGain || !hissGain || !suckGain || !sub || !subGain || muted) return;
+    update(speed, throttle, boosting, lifting, suction, running = true) {
+      if (!ctx || !motor || !motorGain || !hissGain || !suckGain || !sub || !subGain) return;
+      if (muted || !running) {
+        motorGain.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
+        subGain.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
+        hissGain.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
+        suckGain.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
+        return;
+      }
       const spd = Math.abs(speed);
       const targetF = 48 + Math.min(90, spd * 1.1) + (throttle > 0 ? 10 : 0);
       motor.frequency.setTargetAtTime(targetF, ctx.currentTime, 0.08);

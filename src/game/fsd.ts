@@ -45,6 +45,38 @@ function holdSpeed(sim: Sim, want: number) {
   return clamp((want - sim.speed) * 0.28, -1, 1);
 }
 
+function narrate(sim: Sim, phase: string, cmd: PilotCmd) {
+  const kmh = Math.round(Math.abs(sim.speed) * 0.36) * 10;
+  const air = Math.round(sim.air * 100);
+  const alt = Math.max(0, Math.round(sim.y - 0.55));
+  const hold = TRIMS[sim.trim].hold;
+  if (phase === "sprint") return kmh < 96 ? `${kmh} km/h. Nozzles open until 60.` : `${kmh} km/h. 60 is done.`;
+  if (phase === "charge") {
+    return cmd.throttle < 0
+      ? `${kmh} km/h is too fast for the hop. Braking.`
+      : `${kmh} km/h. Air ${air}%. Saving the rest for the landing.`;
+  }
+  if (phase === "stunt") {
+    if (sim.mission === "kickflip" && sim.flip < 6.2 && alt > 6) return `${alt} m. Roll now. The fans catch us after.`;
+    if (alt > 5 && sim.z > -132) return `${alt} m. Holding height until the Semi is behind.`;
+    return `${alt} m. Corner jets only, so the landing stays soft.`;
+  }
+  if (phase === "recover") return sim.vy < -2 ? `Coming down. Feathering lift under 1 g.` : `Level. Setting the wheels down.`;
+  if (phase === "toArch") return `${kmh} km/h, on the center. The arch is ahead.`;
+  if (phase === "stick") return `Past vertical. ${hold} g of fan. Holding so you can see it.`;
+  if (phase === "rewind" || phase === "reverse") return `Back down the arch. Fans stay sealed. Nozzles off.`;
+  if (phase === "climb") {
+    return sim.arc > 0.78 ? `Over the lip, inverted. Roll upright before the ground.` : `On the arch. ${hold} g is enough to stay stuck.`;
+  }
+  if (phase === "right") return `Inverted. Roll first, then a short hover so it lands flat.`;
+  if (phase === "bypass") return `Lineup is in the lane. Wide, then back to the center.`;
+  if (phase === "feint") return `Short run at the arch, then back. This trim does not fly the lip.`;
+  if (phase === "encore") return air > 8 ? `Stopped. Last of the air on yaw and nose, then down.` : `Tank nearly empty. Setting down.`;
+  if (phase === "return") return `Too deep. Reversing to the mouth of the arch.`;
+  if (Math.abs(sim.speed) < 2) return `Parked on the center line. Holding.`;
+  return `${kmh} km/h. Nose back to the lane.`;
+}
+
 /** Positive steer rolls toward upright when the car is banked. */
 function levelRoll(sim: Sim) {
   const r = wrapPi(sim.roll);
@@ -86,6 +118,7 @@ export function createPilot(): Pilot {
   let held = 0;
   let label = "FSD";
   let last = IDLE;
+  let live: Sim | null = null;
 
   function reset() {
     phase = "idle";
@@ -109,13 +142,14 @@ export function createPilot(): Pilot {
 
   function out(partial: Partial<PilotCmd>): PilotCmd {
     const cmd = { ...IDLE, ...partial };
-    if (!cmd.why) cmd.why = cmd.label.replace(/^FSD · /, "");
+    if (!cmd.why && live) cmd.why = narrate(live, phase, cmd);
     label = cmd.label;
     last = cmd;
     return cmd;
   }
 
   function think(sim: Sim, dt = 1 / 60): PilotCmd {
+    live = sim;
     if (sim.result) return out({ label: sim.result.ok ? "FSD · done" : "FSD · again" });
     t += dt;
     if (!sim.grounded && !sim.latched) wasAir = true;
@@ -132,14 +166,14 @@ export function createPilot(): Pilot {
       const dry = canBoost && sim.air <= 0.04;
       const loaded = fans.max < spec.top * 0.72;
       const why = gas
-        ? "Rear nozzles. 80 kN, until the tank is empty."
+        ? `${Math.round(sim.speed * 3.6)} km/h. 80 kN until the next bend, then the valves close.`
         : dry
-          ? "Tank spent. Motors and fans only."
+          ? `Tank empty. Motors and the fans from here.`
           : braking
-            ? "Crest ahead. Valves shut."
+            ? `${Math.round(target * 3.6)} km/h is the limit into that crest. Easing off.`
             : loaded
-              ? "Suction is what holds the car on the strip."
-              : "On the line. The fans have margin.";
+              ? `The bend loads the car. Fans are what keep it on the strip.`
+              : `${Math.round(sim.speed * 3.6)} km/h. On the line. The fans have margin.`;
       const label = gas ? "FSD · cold gas" : dry ? "FSD · tank spent" : braking ? "FSD · easing off" : loaded ? "FSD · suction" : "FSD · the line";
       return out({
         throttle: braking ? -0.9 : sim.speed < target - 1.5 ? 1 : 0.35,
@@ -259,9 +293,15 @@ export function createPilot(): Pilot {
           label: "FSD · Rocket only",
         });
       }
-      const cap = sim.mission === "free" ? 40 : 70;
-      const braking = sim.speed > cap && sim.z > -10;
-      const ready = rocket && sim.speed > 30 && sim.speed < cap + 5 && sim.z < 2 && sim.z > -22;
+      const cap = sim.mission === "free" ? 34 : 52;
+      const braking = sim.speed > cap && sim.z > -8;
+      const ready =
+        rocket &&
+        sim.grounded &&
+        sim.z < 6 &&
+        sim.z > -12 &&
+        sim.speed > (sim.mission === "free" ? 26 : 42) &&
+        sim.speed < cap + 8;
       const jumped = !sim.grounded && wasAir;
       if (ready) go("stunt");
       else if (jumped) go("stunt");
@@ -269,7 +309,7 @@ export function createPilot(): Pilot {
         return out({
           throttle: braking ? -0.85 : 1,
           steer: lane(sim),
-          boost: canBoost && !braking && sim.z > -20 && sim.air > (sim.mission === "free" ? 0.72 : 0.2),
+          boost: canBoost && !braking && sim.speed < cap - 10 && sim.z > 10 && sim.air > 0.75,
           suction: true,
           label: braking ? "FSD · slowing for the hop" : rocket ? "FSD · speed toward the line" : "FSD · toward the line",
         });
@@ -277,33 +317,62 @@ export function createPilot(): Pilot {
     }
 
     if (phase === "stunt") {
-      const r = wrapPi(sim.roll);
-      const climbing = t < 0.8 && Math.abs(r) < 0.85;
       const needFlip = sim.mission === "kickflip";
-      const spun = needFlip ? sim.flip > 6.05 && Math.abs(r) < 0.75 : t > 2.15 && Math.abs(r) < 0.7;
-      const low = sim.y < 5.2 && sim.vy < -1 && wasAir && t > 1.2;
-      if (wasAir && (spun || low || t > 4.4)) go("recover");
-      else if (climbing) {
+      const flipDone = !needFlip || sim.flip > 6.2;
+      const clear = sim.z < -132;
+      if (sim.grounded && !wasAir) {
         return out({
-          throttle: 0.5,
-          steer: clamp(sim.x * 0.2 - wrapPi(sim.yaw) * 1.2, -0.35, 0.35),
-          boost: canBoost && t < 0.35 && sim.air > 0.35,
-          lift: rocket && sim.y < 12 && sim.air > 0.12,
-          vecPitch: rocket ? (t < 0.28 ? 0.55 : t < 0.55 ? -0.4 : 0.2) : 0,
-          vecYaw: rocket ? (t < 0.25 ? 0.35 : t < 0.5 ? -0.4 : 0) : 0,
+          throttle: 0.15,
+          steer: lane(sim),
+          lift: rocket,
+          vecPitch: rocket ? 0.9 : 0,
           suction: true,
-          label: "FSD · lift + nose + yaw",
+          label: "FSD · hop",
         });
-      } else {
+      }
+      if (wasAir && sim.grounded) go("recover");
+      else if (!needFlip) {
+        const descending = clear && sim.y > 1.6;
+        const soft = sim.y < 5 && sim.vy < -4;
+        return out({
+          throttle: 0,
+          steer: lane(sim),
+          lift: rocket && sim.air > 0.05 && (descending ? soft || sim.y < 2.4 : sim.y < 6.5 || sim.vy < 0),
+          vecPitch: rocket ? clamp(-wrapPi(sim.pitch) * 1.1, -0.4, 0.4) : 0,
+          vecYaw: rocket ? clamp(-wrapPi(sim.yaw) * 0.8, -0.3, 0.3) : 0,
+          suction: true,
+          label: descending ? "FSD · set down soft" : "FSD · over the line",
+        });
+      } else if (sim.y < 8 && sim.flip < 0.3 && Math.abs(wrapPi(sim.pitch)) < 0.7) {
+        return out({
+          throttle: 0,
+          steer: levelRoll(sim),
+          lift: rocket && sim.air > 0.08 && sim.y < 12,
+          vecPitch: rocket ? clamp(-wrapPi(sim.pitch) * 1.4, -0.5, 0.25) : 0,
+          vecYaw: rocket ? clamp(-sim.x * 0.12, -0.3, 0.3) : 0,
+          suction: true,
+          label: "FSD · up before the roll",
+        });
+      } else if (!flipDone) {
         return out({
           throttle: 0,
           steer: 1,
-          boost: false,
-          lift: rocket && Math.abs(r) < 0.45 && sim.y < 6 && sim.z < -100,
-          vecPitch: 0,
-          vecYaw: 0,
+          lift: false,
+          vecPitch: rocket ? clamp(-wrapPi(sim.pitch) * 1.2, -0.4, 0.4) : 0,
+          vecYaw: rocket ? clamp(-sim.x * 0.1, -0.25, 0.25) : 0,
           suction: true,
           label: "FSD · kickflip over the line",
+        });
+      } else {
+        const soft = sim.y < 5.5 && sim.vy < -4;
+        return out({
+          throttle: 0,
+          steer: levelRoll(sim),
+          lift: rocket && sim.air > 0.04 && (clear ? soft || sim.y < 2.6 : sim.y < 7 || sim.vy < -1),
+          vecPitch: rocket ? levelPitch(sim) : 0,
+          vecYaw: rocket ? clamp(-sim.x * 0.1 - sim.yawRate * 0.1, -0.3, 0.3) : 0,
+          suction: true,
+          label: clear ? "FSD · set down soft" : "FSD · hold the roll",
         });
       }
     }
@@ -312,9 +381,8 @@ export function createPilot(): Pilot {
       if (wasAir && sim.grounded && t > 0.15) {
         go(sim.mission === "free" ? (sim.z < -266 ? "return" : "toArch") : "settle");
       } else {
-        const needRoll = sim.chain && sim.flip < 5.95;
-        const upright = Math.abs(wrapPi(sim.roll)) < 0.5 && Math.abs(wrapPi(sim.pitch)) < 0.55;
-        const feather = rocket && !needRoll && upright && sim.vy < -0.4 && sim.y < 12;
+        const needRoll = sim.chain && sim.flip > 0.25 && sim.flip < 6.05 && sim.y > 5;
+        const feather = rocket && !needRoll && sim.vy < -0.3 && sim.y < 14 && sim.air > 0.03;
         return out({
           throttle: 0,
           steer: needRoll ? 1 : levelRoll(sim),

@@ -555,6 +555,40 @@ export function courseRibbons(): RailPoint[][] {
 export function courseLine() {
   return sampleNode(LINE_S);
 }
+
+/** Free-flight contact with either face of the Möbius ribbon. */
+export function ribbonTouch(
+  x: number,
+  y: number,
+  z: number,
+  px: number,
+  py: number,
+  pz: number,
+): { s: number; lateral: number; yaw: number; pitch: number; roll: number } | null {
+  const nodes = courseNodes();
+  let best: { score: number; s: number; lateral: number; yaw: number; pitch: number; roll: number } | null = null;
+  for (const n of nodes) {
+    if (n.hide) continue;
+    const b = basis(n.yaw, n.pitch, n.roll);
+    const dx = x - n.x;
+    const dy = y - n.y;
+    const dz = z - n.z;
+    const lateral = dx * b.rx + dy * b.ry + dz * b.rz;
+    const normal = dx * b.ux + dy * b.uy + dz * b.uz;
+    const along = dx * b.fx + dy * b.fy + dz * b.fz;
+    if (Math.abs(lateral) > n.half - 0.15) continue;
+    if (Math.abs(along) > 1.35) continue;
+    const prevN = (px - n.x) * b.ux + (py - n.y) * b.uy + (pz - n.z) * b.uz;
+    const approach = normal - prevN;
+    const close = normal < 0.82 && normal > -0.25 && approach < 0.2;
+    const crossed = prevN > 0.2 && normal < 0.4 && approach < 0;
+    if (!close && !crossed) continue;
+    const score = Math.abs(normal) + Math.abs(along) * 0.2 + (normal < 0 ? 0.4 : 0);
+    if (best && score >= best.score) continue;
+    best = { score, s: n.s, lateral, yaw: n.yaw, pitch: n.pitch, roll: n.roll };
+  }
+  return best;
+}
 export function corkPose(u: number) {
   const f = corkFrame(u);
   return {
