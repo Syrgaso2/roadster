@@ -1,14 +1,37 @@
-node_modules
-dist
-.output
-.vinxi
-.vercel
-.tanstack
-.grok
+# dependencies
+node_modules/
+
+# build output
+dist/
+.output/
+.vinxi/
+.vercel/
+.tanstack/
+.nitro/
+.cache/
+*.tsbuildinfo
+
+# local env and tooling
+.grok/*
+!.grok/app-env.json
 .project_id
 .env
 .env.*
 !.env.example
 *.local
+
+# logs and test output
+*.log
+npm-debug.log*
+coverage/
+playwright-report/
+test-results/
+artifacts/
+
+# OS / editors
 .DS_Store
-artifacts
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~
